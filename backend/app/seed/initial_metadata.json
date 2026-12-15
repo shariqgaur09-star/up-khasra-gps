@@ -1,0 +1,29 @@
+{
+  "_comment": "Initial village METADATA only. No boundaries, coordinates or Khasra data are included: those must come from uploaded, georeferenced and validated source maps. Codes come from the supplied village IDs; LGD codes are intentionally omitted (null) until verified.",
+  "roles": [
+    {"name": "super_admin", "description": "Full control including user and role management"},
+    {"name": "admin", "description": "Manage villages, publish and roll back map versions"},
+    {"name": "gis_operator", "description": "Upload maps, georeference and digitize Khasra polygons"},
+    {"name": "reviewer", "description": "Verify Khasra numbers and review validation reports"}
+  ],
+  "villages": [
+    {
+      "village_code": "UP-SRE-DEO-GOPALI",
+      "name": "Gopali",
+      "country": "India",
+      "state": {"code": "UP", "name": "Uttar Pradesh"},
+      "district": {"code": "SRE", "name": "Saharanpur"},
+      "tehsil": {"code": "DEO", "name": "Deoband"},
+      "aliases": []
+    },
+    {
+      "village_code": "UP-SRE-DEO-SAKARPUR-MAFI",
+      "name": "Sakarpur Mafi",
+      "country": "India",
+      "state": {"code": "UP", "name": "Uttar Pradesh"},
+      "district": {"code": "SRE", "name": "Saharanpur"},
+      "tehsil": {"code": "DEO", "name": "Deoband"},
+      "aliases": []
+    }
+  ]
+}

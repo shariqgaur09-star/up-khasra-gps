@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: postgis/postgis:17-3.6
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:8.2-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://ci:ci@localhost:5432/ci
+      TEST_REDIS_URL: redis://localhost:6379/15
+      TEST_S3_ENDPOINT: http://localhost:9000
+      TEST_S3_BUCKET: ci-bucket
+      TEST_S3_ACCESS_KEY: ci-minio
+      TEST_S3_SECRET_KEY: ci-minio-secret
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GDAL command-line tools (used by map processing and its tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gdal-bin
+      - name: Start MinIO for the S3 storage integration test
+        working-directory: .
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=$TEST_S3_ACCESS_KEY -e MINIO_ROOT_PASSWORD=$TEST_S3_SECRET_KEY \
+            cgr.dev/chainguard/minio:latest server /data
+          for i in $(seq 1 30); do curl -fsS http://localhost:9000/minio/health/live && break; sleep 1; done
+          docker run --rm --network host \
+            -e MC_HOST_local=http://$TEST_S3_ACCESS_KEY:$TEST_S3_SECRET_KEY@localhost:9000 \
+            cgr.dev/chainguard/minio-client:latest mb local/$TEST_S3_BUCKET
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - run: pip install -e ".[dev]"
+      - name: Lint
+        run: |
+          ruff check --output-format github .
+          ruff format --check .
+      - name: Type-check
+        run: mypy app tests
+      - name: Test
+        run: pytest --cov=app --cov-report=term -rs
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    runs-on: ubuntu-24.04
+    needs: [backend, frontend]
+    env:
+      POSTGRES_PASSWORD: ci
+      SECRET_KEY: ci-only-not-a-secret
+      MINIO_ROOT_USER: ci
+      MINIO_ROOT_PASSWORD: ci-password
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Validate compose file
+        run: docker compose config -q
+      - name: Build images
+        run: docker compose build migrate web
+      - name: Start stack and check health through nginx
+        run: |
+          docker compose up -d --wait web worker
+          curl -fsS http://localhost:8080/api/v1/health
+          curl -fsS http://localhost:8080/ | grep -q "UP Khasra GPS"
+      - name: End-to-end browser tests (synthetic demo village)
+        run: |
+          docker compose run --rm migrate python -m app.cli seed-synthetic-demo
+          (cd frontend && npm ci --no-audit --no-fund)
+          # Share the web container's network so the app is http://localhost (a secure
+          # context, required for geolocation).
+          pw=$(openssl rand -hex 16)
+          echo "$pw" | docker compose run --rm -T migrate python -m app.cli create-user \
+            --email e2e-admin@example.test --name "E2E admin" --role admin --password-stdin
+          docker run --rm --network container:$(docker compose ps -q web) \
+            -v "$PWD/frontend:/work" -w /work -e BASE_URL=http://localhost:8080 -e CI=1 \
+            -e E2E_ADMIN_EMAIL=e2e-admin@example.test -e E2E_ADMIN_PASSWORD="$pw" \
+            mcr.microsoft.com/playwright:v1.65.1-noble npx playwright test
+      - name: Backup and verified restore
+        run: |
+          printf 'POSTGRES_PASSWORD=ci\nPOSTGRES_USER=khasra\nPOSTGRES_DB=khasra\nMINIO_ROOT_USER=ci\nMINIO_ROOT_PASSWORD=ci-password\nSECRET_KEY=ci-only-not-a-secret\n' > ci.env
+          ENV_FILE=ci.env scripts/backup.sh
+          ENV_FILE=ci.env scripts/restore.sh "$(ls -d backups/20*Z | tail -1)" --verify
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

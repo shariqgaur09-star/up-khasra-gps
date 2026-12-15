@@ -1,0 +1,11 @@
+@import 'tailwindcss';
+
+.khasra-label {
+  font: 600 11px/1.2 system-ui, sans-serif;
+  color: #14532d;
+  background: rgb(255 255 255 / 0.85);
+  border-radius: 3px;
+  padding: 0 3px;
+  pointer-events: none;
+  white-space: nowrap;
+}
